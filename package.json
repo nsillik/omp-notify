@@ -1,0 +1,14 @@
+{
+  "name": "omp-notify",
+  "version": "0.1.0",
+  "description": "Push notifications to your phone. /notify command + notify skill over a composable provider registry (a self-hosted Kukuroo web push worker — https://kukuroo.cc/ — declarative HTTP templates for anything else).",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "omp": {
+    "extensions": ["./src/index.ts"]
+  },
+  "bin": {
+    "notify": "./bin/notify.mjs"
+  }
+}

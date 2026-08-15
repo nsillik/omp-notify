@@ -1,0 +1,18 @@
+{
+  "name": "omp-notify",
+  "owner": { "name": "nsillik" },
+  "metadata": {
+    "description": "Push notifications to your phone — composable provider CLI (/notify command + notify skill).",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "omp-notify",
+      "description": "Push notifications to your phone. One provider-agnostic notification shape (title/message/navigate) over a composable provider registry — a self-hosted Kukuroo web push worker (https://kukuroo.cc/), declarative HTTP templates for anything else. /notify command + notify skill.",
+      "source": "./",
+      "version": "0.1.0",
+      "license": "MIT",
+      "category": "development"
+    }
+  ]
+}

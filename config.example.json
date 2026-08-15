@@ -1,0 +1,16 @@
+{
+  "defaultProvider": "kukuroo",
+  "providers": {
+    "kukuroo": {
+      "type": "kukuroo",
+      "token": "REPLACE_WITH_YOUR_TOKEN",
+      "baseUrl": "https://push.example.com"
+    },
+    "ntfy": {
+      "type": "http",
+      "url": "https://ntfy.sh/your-topic",
+      "headers": { "Title": "{{title}}" },
+      "body": "{{title}}: {{message}}"
+    }
+  }
+}
