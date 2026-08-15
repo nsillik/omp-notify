@@ -50,9 +50,30 @@ All scratch output goes to `tmp/` (gitignored); never commit it.
    `N >= 1`. Exit 1 with the `0 delivered` warning means the server accepted
    the request but no device received it — treat that run as failed.
 
+5. **write-config merge (no network)** — the `/notify-setup` write path:
+
+   ```sh
+   rm -f tmp/wc.json
+   echo '{"providers":{"ntfy":{"type":"http","url":"https://ntfy.sh/x"}},"defaultProvider":"ntfy"}' \
+     | bun bin/notify.mjs write-config --config tmp/wc.json
+   echo '{"providers":{"bark":{"type":"http","url":"https://api.day.app/KEY"}},"removeProviders":["ntfy"]}' \
+     | bun bin/notify.mjs write-config --config tmp/wc.json
+   bun bin/notify.mjs providers --config tmp/wc.json
+   ```
+
+   Expected: first run exits 0 with
+   `notify: wrote <path> (chmod 600); providers: ntfy; default: ntfy` where
+   `<path>` is the resolved absolute path to `tmp/wc.json`, and file mode
+   0600; second run exits 0, reports `removed: ntfy`, and the stale
+   `defaultProvider` repoints to the remaining provider (`bark`); `providers`
+   then lists only bark. Malformed stdin (e.g. `echo nope | ...`) exits 2
+   with `notify: stdin is not valid JSON: ...`.
+
 ## Acceptance
 
 - Steps 1–3 exit 0 with the expected output.
 - Step 4 exits 0 with `delivered >= 1` and the notification actually appears
   on the phone.
+- Step 5: both valid-payload runs exit 0 with the expected output, and the
+  malformed-stdin run exits 2.
 - Report the exact exit codes and CLI output lines as evidence.

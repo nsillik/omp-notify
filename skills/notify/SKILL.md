@@ -36,14 +36,20 @@ failed and what was attempted.
 The CLI reads `~/.config/omp-notify/config.json` (override: `OMP_NOTIFY_CONFIG`).
 If it does not exist, set it up before the first send:
 
-1. Locate the CLI (paths below) and run:
+1. Preferred: have the user run `/notify-setup` in the OMP prompt. It
+   interactively picks providers and collects the keys/URLs each one needs
+   (Kukuroo send token + worker origin, or a generic HTTP provider), writes
+   the config, and offers a test delivery. The token is entered directly into
+   the dialog and lands only in the config file — never paste it into chat.
+2. If interactive UI is unavailable (print/RPC mode) or the user prefers the
+   shell, run the CLI instead — locate it as below and run:
    `OMP_NOTIFY_TOKEN=<token> bun <install-dir>/bin/notify.mjs setup --base-url <url>`
    with the user's Kukuroo send token and the origin of their worker (the URL
    `npx kukuroo init` prints for enrolling the phone). Prefer the env-var form
    over `--token` — it keeps the token out of the shell history and process
    list. If the token is not already in the conversation, ask the user for it
-   (or point them at `notify setup`).
-2. Verify with `bun <install-dir>/bin/notify.mjs self-check`.
+   (or point them at `/notify-setup` or `notify setup`).
+3. Verify with `bun <install-dir>/bin/notify.mjs self-check`.
 
 The token lives only in that config file (chmod 600) — never write it into
 files in the repo, chat summaries, or test output.

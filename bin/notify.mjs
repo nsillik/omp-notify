@@ -177,8 +177,19 @@ function configPath() {
   return process.env.OMP_NOTIFY_CONFIG || CONFIG_DEFAULT;
 }
 
-function loadConfig() {
-  const path = configPath();
+// Provider names that must never be written through a JSON merge: assigning
+// to "__proto__" on a plain object mutates its prototype, and the other two
+// are reachable through it — a config payload must not be able to do that.
+const RESERVED_PROVIDER_NAMES = new Set(["__proto__", "prototype", "constructor"]);
+
+// Own-property check: plain `obj[key]` reads fall through to Object.prototype,
+// so a provider/default named "constructor" or "toString" would look present.
+function hasOwn(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function loadConfig(overridePath) {
+  const path = overridePath ? resolve(overridePath) : configPath();
   if (!existsSync(path)) {
     throw new Error(
       `no config at ${path}\n` +
@@ -216,8 +227,8 @@ function resolveProvider(data, name) {
 // Commands
 // ---------------------------------------------------------------------------
 
-const SEND_FLAGS = new Set(["title", "message", "navigate", "provider"]);
-const TEST_FLAGS = new Set(["provider"]);
+const SEND_FLAGS = new Set(["title", "message", "navigate", "provider", "config"]);
+const TEST_FLAGS = new Set(["provider", "config"]);
 const SETUP_FLAGS = new Set(["token", "config", "base-url", "default-provider"]);
 
 // --flag value | --flag=value; a bare -- ends flag parsing (everything after
@@ -263,7 +274,7 @@ async function cmdSend(argv) {
   if (!title) {
     throw new UsageError('send requires --title "..." [--message "..."] [--navigate "..."] [--provider <name>]');
   }
-  const { data } = loadConfig();
+  const { data } = loadConfig(flags.config);
   const { name, entry, send } = resolveProvider(data, flags.provider);
   const notification = { title };
   if (flags.message !== undefined) notification.message = flags.message;
@@ -280,19 +291,22 @@ async function cmdSend(argv) {
 
 async function cmdTest(argv) {
   const { flags } = parseFlags(argv, TEST_FLAGS);
-  const { data } = loadConfig();
+  const { data } = loadConfig(flags.config);
   const provider = flags.provider ?? data.defaultProvider ?? "kukuroo";
   const when = new Date().toISOString();
   // No --navigate: kukuroo defaults to its base, http providers don't use it.
-  await cmdSend([
+  const sendArgs = [
     "--title", "omp-notify test",
     "--message", `Sent at ${when}`,
     "--provider", provider,
-  ]);
+  ];
+  if (flags.config) sendArgs.push("--config", flags.config);
+  await cmdSend(sendArgs);
 }
 
-async function cmdProviders() {
-  const { path, data } = loadConfig();
+async function cmdProviders(argv) {
+  const { flags } = parseFlags(argv, new Set(["config"]));
+  const { path, data } = loadConfig(flags.config);
   const entries = Object.entries(data.providers ?? {});
   console.log(`config: ${path}`);
   if (entries.length === 0) {
@@ -306,8 +320,9 @@ async function cmdProviders() {
   }
 }
 
-async function cmdSelfCheck() {
-  const path = configPath();
+async function cmdSelfCheck(argv) {
+  const { flags } = parseFlags(argv, new Set(["config"]));
+  const path = flags.config ? resolve(flags.config) : configPath();
   if (!existsSync(path)) {
     console.log(`FAIL: no config at ${path}`);
     process.exitCode = 1;
@@ -409,6 +424,134 @@ async function cmdSetup(argv) {
   }
 }
 
+// Read all of stdin as UTF-8 — the write-config payload channel. The token
+// travels on stdin, never in argv, so it cannot show up in the process list.
+function readStdin() {
+  return new Promise((resolve, reject) => {
+    let data = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => {
+      data += chunk;
+    });
+    process.stdin.on("end", () => resolve(data));
+    process.stdin.on("error", reject);
+  });
+}
+
+const WRITE_CONFIG_FLAGS = new Set(["config"]);
+
+// notify write-config — merge provider config from a JSON object on stdin.
+// The /notify-setup extension collects input interactively and pipes the
+// result here. Payload:
+//   { "providers": { "<name>": {...} }, "removeProviders": ["<name>"], "defaultProvider": "<name>" }
+// Providers are upserted; removals apply first; defaultProvider must name a
+// provider present after the merge; unknown removal names are ignored.
+// Write semantics match setup: never clobber an invalid existing config,
+// write with mode 0600.
+async function cmdWriteConfig(argv) {
+  const { flags } = parseFlags(argv, WRITE_CONFIG_FLAGS);
+  if (process.stdin.isTTY) {
+    throw new UsageError(
+      "expected a JSON object on stdin — pipe it, e.g. " +
+        'echo \'{"providers":{"ntfy":{"type":"http","url":"https://ntfy.sh/x"}}}\' | notify write-config',
+    );
+  }
+  const payload = await readStdin();
+  let incoming;
+  try {
+    incoming = JSON.parse(payload);
+  } catch (err) {
+    throw new UsageError(`stdin is not valid JSON: ${err.message}`);
+  }
+  if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) {
+    throw new UsageError(
+      'stdin must be a JSON object: {"providers": {...}, "removeProviders": [...], "defaultProvider": "..."}',
+    );
+  }
+  const incomingProviders = incoming.providers ?? {};
+  if (typeof incomingProviders !== "object" || Array.isArray(incomingProviders)) {
+    throw new UsageError('"providers" must be an object of name → provider config');
+  }
+  for (const [name, entry] of Object.entries(incomingProviders)) {
+    if (!name || RESERVED_PROVIDER_NAMES.has(name)) {
+      throw new UsageError(`invalid provider name "${name}"`);
+    }
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new UsageError(`provider "${name}" must be a JSON object`);
+    }
+  }
+  const removals = incoming.removeProviders ?? [];
+  if (!Array.isArray(removals) || removals.some((n) => typeof n !== "string")) {
+    throw new UsageError('"removeProviders" must be an array of provider names');
+  }
+  const path = flags.config ? resolve(flags.config) : configPath();
+  let data = {};
+  if (existsSync(path)) {
+    try {
+      data = JSON.parse(readFileSync(path, "utf8"));
+    } catch (err) {
+      // Never silently destroy a config the user could fix — abort and let
+      // them repair or remove the file (same rule as setup).
+      throw new Error(
+        `existing config ${path} is not valid JSON (${err.message}); fix or remove it before running write-config`,
+      );
+    }
+    // Valid JSON with the wrong shape is just as destructive to merge into —
+    // an array/primitive drops the merged providers on write, and a string
+    // throws mid-merge. Abort instead (same never-clobber rule as above).
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      throw new Error(
+        `existing config ${path} is not a JSON object; fix or remove it before running write-config`,
+      );
+    }
+    if (
+      data.providers !== undefined &&
+      (data.providers === null || typeof data.providers !== "object" || Array.isArray(data.providers))
+    ) {
+      throw new Error(
+        `existing config ${path} has an invalid "providers" value (expected an object); fix or remove it before running write-config`,
+      );
+    }
+  }
+  data.providers ??= {};
+  const removed = [];
+  for (const name of removals) {
+    // Empty names are ignored. Reserved names are fine to delete here —
+    // delete on a non-own key is a no-op, and own keys are always safe to
+    // remove (the add-side guard exists because assignment would pollute).
+    if (!name) continue;
+    if (hasOwn(data.providers, name)) removed.push(name);
+    delete data.providers[name];
+  }
+  for (const [name, entry] of Object.entries(incomingProviders)) {
+    data.providers[name] = entry;
+  }
+  // A removed provider must not leave a stale default behind — repoint to
+  // the first remaining provider, or drop the key when none are left.
+  if (data.defaultProvider !== undefined && !hasOwn(data.providers, data.defaultProvider)) {
+    const remaining = Object.keys(data.providers);
+    if (remaining.length) data.defaultProvider = remaining[0];
+    else delete data.defaultProvider;
+  }
+  if (incoming.defaultProvider !== undefined) {
+    if (typeof incoming.defaultProvider !== "string" || !hasOwn(data.providers, incoming.defaultProvider)) {
+      throw new UsageError(`defaultProvider "${incoming.defaultProvider}" is not a configured provider`);
+    }
+    data.defaultProvider = incoming.defaultProvider;
+  }
+  mkdirSync(dirname(path), { recursive: true });
+  // mode 0600 at creation — a token written here must never exist
+  // world-readable, even for the window before the chmod below.
+  writeFileSync(path, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
+  chmodSync(path, 0o600);
+  const parts = [];
+  const added = Object.keys(incomingProviders);
+  if (added.length) parts.push(`providers: ${added.join(", ")}`);
+  if (removed.length) parts.push(`removed: ${removed.join(", ")}`);
+  if (incoming.defaultProvider !== undefined) parts.push(`default: ${incoming.defaultProvider}`);
+  console.log(`notify: wrote ${path} (chmod 600)` + (parts.length ? `; ${parts.join("; ")}` : ""));
+}
+
 // ---------------------------------------------------------------------------
 // Entry
 // ---------------------------------------------------------------------------
@@ -419,6 +562,7 @@ const COMMANDS = {
   providers: cmdProviders,
   "self-check": cmdSelfCheck,
   setup: cmdSetup,
+  "write-config": cmdWriteConfig,
 };
 
 function usage() {
@@ -426,11 +570,17 @@ function usage() {
     "notify — send push notifications to your phone",
     "",
     "Usage:",
-    "  notify send --title <text> [--message <text>] [--navigate <url>] [--provider <name>]",
-    "  notify test [--provider <name>]",
-    "  notify providers",
-    "  notify self-check",
+    "  notify send --title <text> [--message <text>] [--navigate <url>] [--provider <name>] [--config <path>]",
+    "  notify test [--provider <name>] [--config <path>]",
+    "  notify providers [--config <path>]",
+    "  notify self-check [--config <path>]",
     "  notify setup --token <token> [--base-url <url>] [--config <path>] [--default-provider <name>]",
+    "  notify write-config [--config <path>]   (provider JSON on stdin)",
+    "",
+    "write-config merges a JSON object from stdin into the config:",
+    "  {\"providers\": {\"<name>\": {...}}, \"removeProviders\": [\"<name>\"], \"defaultProvider\": \"<name>\"}",
+    "  — upserts each provider, applies removals, and validates defaultProvider",
+    "    against the providers present after the merge. Used by /notify-setup.",
     "",
     "The token may come from the OMP_NOTIFY_TOKEN env var instead of --token.",
     "The kukuroo provider also needs --base-url: the origin of your Kukuroo web push worker",

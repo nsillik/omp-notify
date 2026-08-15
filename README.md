@@ -24,11 +24,19 @@ for the full `/notify` + skill experience.
 
 ## One-time setup
 
-With `notify` on PATH (after `bun link` in the repo), or via
+The easy way is interactive — run `/notify-setup` in the OMP prompt. It lets
+you pick providers (Kukuroo self-hosted web push worker, or a generic HTTP
+provider for ntfy/Telegram/Bark/anything), asks for the keys and URLs each one
+needs, writes `~/.config/omp-notify/config.json`, and offers a test delivery.
+
+Headless — scripts, non-interactive OMP modes, or if you prefer the shell —
+`notify setup` configures a Kukuroo provider from the CLI (generic HTTP
+providers go through `/notify-setup` or `notify write-config`), with `notify`
+on PATH (after `bun link` in the repo) or via
 `bun ~/.omp/plugins/node_modules/omp-notify/bin/notify.mjs`:
 
 ```sh
-notify setup --token <token> --base-url https://<your-kukuroo-host>
+OMP_NOTIFY_TOKEN=<token> notify setup --base-url https://<your-kukuroo-host>
 notify self-check
 ```
 
@@ -39,8 +47,9 @@ with a new `--base-url` updates it; running it without one keeps the existing
 value. The token is kept even when you only change the URL, and `setup` reads
 it from the config if you don't pass `--token` again.
 
-`setup` writes `~/.config/omp-notify/config.json` (chmod 600, override with
-`OMP_NOTIFY_CONFIG`). The token never lives in the repo — only in that file.
+`/notify-setup` and `setup` both write `~/.config/omp-notify/config.json`
+(chmod 600, override with `OMP_NOTIFY_CONFIG`; `/notify-setup` also accepts
+`--config <path>`). The token never lives in the repo — only in that file.
 Prefer `OMP_NOTIFY_TOKEN=<token> notify setup` over `--token` so the token
 doesn't show up in your shell history or process list.
 
